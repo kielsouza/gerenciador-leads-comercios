@@ -79,11 +79,6 @@
               <option v-for="c in cities" :key="c.id" :value="c.nome">{{ c.nome }}</option>
             </select>
           </div>
-
-          <div>
-            <label class="block text-lg font-semibold text-gray-600 mb-1">Bairro / Região (Opcional)</label>
-            <input type="text" v-model="neighborhood" placeholder="Ex: Centro..." class="w-full bg-gray-100 border border-gray-200 rounded-xl px-3 py-2.5 text-lg text-gray-800 font-medium focus:border-blue-600 focus:outline-none placeholder-gray-400" />
-          </div>
         </div>
       </div>
 
@@ -145,6 +140,16 @@
       </div>
     </div>
 
+    <!-- Map Container -->
+    <div v-show="scrapedResults" class="bg-white rounded-2xl shadow-xl overflow-hidden border border-gray-200">
+      <div class="px-6 py-4 bg-gray-50 border-b border-gray-200 flex justify-between items-center">
+        <h2 class="text-lg font-bold text-gray-900 flex items-center space-x-2">
+          <span>Visualização no Mapa</span>
+        </h2>
+      </div>
+      <div id="map" class="w-full h-[450px] z-10"></div>
+    </div>
+
     <!-- Results Table -->
     <div v-if="scrapedResults" class="space-y-4">
       <div class="flex items-center justify-between">
@@ -166,8 +171,10 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, watch, nextTick } from 'vue';
 import axios from 'axios';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { scrapeLeads } from '../../../src/services/scraperService';
 import { 
   Sparkles, CheckCircle2, Radio, RefreshCw, Terminal, Cigarette, Wheat,
@@ -175,6 +182,14 @@ import {
 } from 'lucide-vue-next';
 import { NICHES } from '../data/niches';
 import LeadTable from './LeadTable.vue';
+
+// Fix for default Leaflet icons
+delete L.Icon.Default.prototype._getIconUrl;
+L.Icon.Default.mergeOptions({
+  iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png',
+  iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png',
+  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
+});
 
 defineProps({
   portfolioLeads: Array
@@ -192,7 +207,6 @@ const getIcon = (name) => iconMap[name] || ShoppingCart;
 const selectedNicheId = ref(NICHES[0].id);
 const state = ref('');
 const city = ref('');
-const neighborhood = ref('');
 const hasWhatsAppOnly = ref(false);
 const minRating = ref(0);
 
@@ -203,6 +217,9 @@ const isScraping = ref(false);
 const logs = ref([]);
 const scrapedResults = ref(null);
 const showTerminal = ref(true);
+
+let mapInstance = null;
+let markersLayer = null;
 
 const loadStates = async () => {
   try {
@@ -235,6 +252,43 @@ onMounted(() => {
   loadStates();
 });
 
+watch(scrapedResults, async (newResults) => {
+  if (!newResults || newResults.length === 0) return;
+  
+  await nextTick();
+  
+  if (!mapInstance) {
+    mapInstance = L.map('map').setView([-14.235, -51.925], 4);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(mapInstance);
+  }
+
+  if (markersLayer) {
+    markersLayer.clearLayers();
+  } else {
+    markersLayer = L.layerGroup().addTo(mapInstance);
+  }
+
+  const bounds = L.latLngBounds();
+  let hasValidMarkers = false;
+
+  newResults.forEach(lead => {
+    if (lead.lat && lead.lon) {
+      const marker = L.marker([lead.lat, lead.lon]);
+      marker.bindPopup(`<b>${lead.name}</b><br>${lead.address}<br>${lead.phone}`);
+      markersLayer.addLayer(marker);
+      bounds.extend([lead.lat, lead.lon]);
+      hasValidMarkers = true;
+    }
+  });
+
+  if (hasValidMarkers) {
+    mapInstance.fitBounds(bounds, { padding: [50, 50] });
+    setTimeout(() => { mapInstance.invalidateSize(); }, 200);
+  }
+});
+
 const startScrape = async () => {
   isScraping.value = true;
   logs.value = [];
@@ -249,7 +303,7 @@ const startScrape = async () => {
   addLog('[1/4] 🚀 Iniciando simulação de scraper para API Local...');
   await new Promise(r => setTimeout(r, 400));
 
-  addLog(`[2/4] 🗺️ Parâmetros: Nicho = ${currentNicheObj?.name}, Local = ${neighborhood.value}, ${city.value}/${state.value}...`);
+  addLog(`[2/4] 🗺️ Parâmetros: Nicho = ${currentNicheObj?.name}, Local = ${city.value}/${state.value}...`);
   await new Promise(r => setTimeout(r, 500));
 
   try {
@@ -258,7 +312,6 @@ const startScrape = async () => {
       nicheName: currentNicheObj?.name,
       state: state.value,
       city: city.value,
-      neighborhood: neighborhood.value,
       hasWhatsAppOnly: hasWhatsAppOnly.value,
       minRating: minRating.value
     });
